@@ -13,6 +13,15 @@ const schema = z.object({
   AUTH_SECRET: z.string().min(1),
   CHECK_RUNNER_SECRET: z.string().min(1),
   APP_URL: z.string().url().default("http://localhost:3000"),
+  /**
+   * Token for scraping `/api/metrics`. Unset means "open in development, refuse
+   * in production" — see the route. Required in production because the series
+   * carry monitor ids and their health.
+   */
+  METRICS_TOKEN: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(16, "METRICS_TOKEN must be at least 16 characters").optional(),
+  ),
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
 });
 
