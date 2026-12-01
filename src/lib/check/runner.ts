@@ -1,4 +1,8 @@
-import { request as httpRequest, type RequestOptions } from "node:http";
+import {
+  request as httpRequest,
+  type ClientRequest,
+  type RequestOptions,
+} from "node:http";
 import { request as httpsRequest } from "node:https";
 import { lookup as dnsLookup } from "node:dns";
 import {
@@ -99,15 +103,21 @@ export async function runCheck(url: string, opts: RunCheckOptions): Promise<Chec
 
   return new Promise<CheckResult>((resolve) => {
     let settled = false;
+    let outgoing: ClientRequest | undefined;
+
+    // Wall-clock ceiling for the whole exchange, independent of socket
+    // activity. Created before the request so that every exit path — including
+    // a synchronous throw from `send()` — can clear it.
+    const deadline = setTimeout(() => {
+      outgoing?.destroy(new Error("deadline"));
+    }, opts.timeoutMs + DEADLINE_GRACE_MS);
+
     const finish = (result: CheckResult): void => {
       if (settled) return;
       settled = true;
-      if (deadline) clearTimeout(deadline);
+      clearTimeout(deadline);
       resolve(result);
     };
-
-    /** Wall-clock ceiling for the whole exchange, independent of socket activity. */
-    let deadline: NodeJS.Timeout | undefined;
 
     const fail = (error: unknown): void => {
       const unsafe = findUnsafeUrlError(error);
@@ -132,7 +142,6 @@ export async function runCheck(url: string, opts: RunCheckOptions): Promise<Chec
 
     const send = target.protocol === "https:" ? httpsRequest : httpRequest;
 
-    let outgoing;
     try {
       outgoing = send(requestOptions, (response) => {
         const statusCode = response.statusCode ?? null;
@@ -185,10 +194,6 @@ export async function runCheck(url: string, opts: RunCheckOptions): Promise<Chec
       outgoing.destroy(new Error("timeout"));
     });
 
-    const deadlineMs = opts.timeoutMs + DEADLINE_GRACE_MS;
-    deadline = setTimeout(() => {
-      outgoing.destroy(new Error("deadline"));
-    }, deadlineMs);
     outgoing.on("error", (error) => {
       if ((error as Error).message === "timeout" || (error as Error).message === "deadline") {
         finish({
