@@ -8,6 +8,20 @@ import {
   createGuardedLookup,
 } from "./url-guard";
 
+/**
+ * How much of a response body the checker will read, in bytes.
+ *
+ * The status line is all a status page needs, but the body still has to be
+ * consumed far enough for the socket to close cleanly, and `timeout` only
+ * bounds *idle* time — a target trickling one byte per second resets it
+ * forever. Reading at most this much and then destroying the socket turns an
+ * unbounded download into a bounded one.
+ */
+export const MAX_BODY_BYTES = 64 * 1024;
+
+/** Slack between the idle timeout and the wall-clock deadline. */
+const DEADLINE_GRACE_MS = 250;
+
 export type CheckResult = {
   statusCode: number | null;
   latencyMs: number;
@@ -88,8 +102,12 @@ export async function runCheck(url: string, opts: RunCheckOptions): Promise<Chec
     const finish = (result: CheckResult): void => {
       if (settled) return;
       settled = true;
+      if (deadline) clearTimeout(deadline);
       resolve(result);
     };
+
+    /** Wall-clock ceiling for the whole exchange, independent of socket activity. */
+    let deadline: NodeJS.Timeout | undefined;
 
     const fail = (error: unknown): void => {
       const unsafe = findUnsafeUrlError(error);
@@ -123,10 +141,22 @@ export async function runCheck(url: string, opts: RunCheckOptions): Promise<Chec
             ? statusCode === opts.expectedStatus
             : statusCode !== null && statusCode >= 200 && statusCode < 300;
 
-        // Drain the body so the socket is released and the timeout keeps
-        // covering the transfer, not just the headers. The status is already
-        // known, so the body itself is discarded.
-        response.resume();
+        // The status is already known, so the body is discarded — but only up
+        // to a bound. `resume()` alone discards *everything*, which a target
+        // can make arbitrarily large, and every byte resets the idle timeout.
+        let received = 0;
+        response.on("data", (chunk: Buffer) => {
+          received += chunk.length;
+          if (received > MAX_BODY_BYTES) {
+            response.destroy();
+            finish({
+              statusCode,
+              latencyMs: Date.now() - started,
+              success,
+              error: null,
+            });
+          }
+        });
         response.on("end", () => {
           finish({
             statusCode,
@@ -154,8 +184,13 @@ export async function runCheck(url: string, opts: RunCheckOptions): Promise<Chec
     outgoing.on("timeout", () => {
       outgoing.destroy(new Error("timeout"));
     });
+
+    const deadlineMs = opts.timeoutMs + DEADLINE_GRACE_MS;
+    deadline = setTimeout(() => {
+      outgoing.destroy(new Error("deadline"));
+    }, deadlineMs);
     outgoing.on("error", (error) => {
-      if ((error as Error).message === "timeout") {
+      if ((error as Error).message === "timeout" || (error as Error).message === "deadline") {
         finish({
           statusCode: null,
           latencyMs: Date.now() - started,

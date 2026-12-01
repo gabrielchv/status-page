@@ -200,4 +200,51 @@ describe("runCheck URL guard", () => {
     expect(result.error).toMatch(/credentials/);
   });
 
+
+  it("stops reading a body past the cap instead of draining it forever", async () => {
+    // A target that streams without end. Before the cap this either ran until
+    // the idle timeout (which the stream keeps resetting) or moved gigabytes.
+    let sent = 0;
+    const base = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      const pump = setInterval(() => {
+        res.write(Buffer.alloc(16 * 1024, 1));
+        sent += 16 * 1024;
+      }, 5);
+      res.on("close", () => clearInterval(pump));
+    });
+
+    const startedAt = Date.now();
+    const result = await runCheck(base, {
+      timeoutMs: 2000,
+      expectedStatus: 200,
+      allowPrivate: true,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.statusCode).toBe(200);
+    // Bounded by the cap plus whatever was in flight, not by the whole stream.
+    expect(Date.now() - startedAt).toBeLessThan(1500);
+    expect(sent).toBeLessThan(50 * 1024 * 1024);
+  });
+
+  it("enforces a wall-clock deadline against a trickling target", async () => {
+    // Bytes keep arriving, so the idle timeout never fires.
+    const base = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      const drip = setInterval(() => res.write("."), 20);
+      res.on("close", () => clearInterval(drip));
+    });
+
+    const startedAt = Date.now();
+    const result = await runCheck(`${base}/slow`, {
+      timeoutMs: 300,
+      expectedStatus: 200,
+      allowPrivate: true,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("timeout");
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
 });
