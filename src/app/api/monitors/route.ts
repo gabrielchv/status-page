@@ -6,6 +6,8 @@ import { getCurrentUser } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { slugify, ensureUniqueSlug } from "@/lib/slug";
 import { allowPrivateFromEnv, assertMonitoredUrl, UnsafeUrlError } from "@/lib/check/url-guard";
+import { canCreateMonitor } from "@/lib/monitors/limits";
+import { countMonitors } from "@/lib/monitors/ownership";
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(100),
@@ -42,6 +44,20 @@ export async function POST(request: Request) {
     return json(
       { error: "Invalid input", details: parsed.error.flatten().fieldErrors },
       { status: 400 },
+    );
+  }
+
+  // Every monitor is a URL this server will dial on a schedule, so the count is
+  // a resource limit. Checked here rather than in the UI because the API is the
+  // boundary that matters.
+  const decision = canCreateMonitor(await countMonitors(user.id));
+  if (!decision.allowed) {
+    return json(
+      {
+        error: `Monitor limit reached (${decision.limit}). Delete one before adding another.`,
+        limit: decision.limit,
+      },
+      { status: 409 },
     );
   }
 

@@ -1,10 +1,27 @@
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { monitors } from "@/db/schema";
 import { getCurrentUser } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { allowPrivateFromEnv, assertMonitoredUrl, UnsafeUrlError } from "@/lib/check/url-guard";
+import {
+  deleteOwnedMonitor,
+  MonitorForbiddenError,
+  MonitorNotFoundError,
+  requireOwnedMonitor,
+} from "@/lib/monitors/ownership";
+
+/** Maps the ownership failures onto the HTTP answers the client expects. */
+function ownershipFailure(error: unknown): Response | null {
+  if (error instanceof MonitorNotFoundError) {
+    return json({ error: "Not found" }, { status: 404 });
+  }
+  if (error instanceof MonitorForbiddenError) {
+    return json({ error: "Forbidden" }, { status: 403 });
+  }
+  return null;
+}
 
 const updateSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
@@ -27,15 +44,12 @@ export async function PATCH(
 
   const { id } = await params;
 
-  const rows = await db
-    .select({ userId: monitors.userId })
-    .from(monitors)
-    .where(eq(monitors.id, id))
-    .limit(1);
-
-  if (!rows[0]) return json({ error: "Not found" }, { status: 404 });
-  if (rows[0].userId !== user.id) {
-    return json({ error: "Forbidden" }, { status: 403 });
+  try {
+    await requireOwnedMonitor(user.id, id);
+  } catch (error) {
+    const failure = ownershipFailure(error);
+    if (failure) return failure;
+    throw error;
   }
 
   const parsed = updateSchema.safeParse(await request.json().catch(() => null));
@@ -77,18 +91,15 @@ export async function DELETE(
 
   const { id } = await params;
 
-  const rows = await db
-    .select({ userId: monitors.userId })
-    .from(monitors)
-    .where(eq(monitors.id, id))
-    .limit(1);
-
-  if (!rows[0]) return json({ error: "Not found" }, { status: 404 });
-  if (rows[0].userId !== user.id) {
-    return json({ error: "Forbidden" }, { status: 403 });
+  try {
+    await requireOwnedMonitor(user.id, id);
+  } catch (error) {
+    const failure = ownershipFailure(error);
+    if (failure) return failure;
+    throw error;
   }
 
-  await db.delete(monitors).where(and(eq(monitors.id, id), eq(monitors.userId, user.id)));
+  await deleteOwnedMonitor(user.id, id);
 
   return json({ ok: true }, { status: 200 });
 }
