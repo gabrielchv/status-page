@@ -2,7 +2,7 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { verifyPassword } from "@/lib/password";
+import { verifyPasswordOrDecoy } from "@/lib/password";
 import { createSession } from "@/lib/session";
 
 const bodySchema = z.object({
@@ -28,7 +28,14 @@ export async function POST(request: Request) {
 
   const user = rows[0];
 
-  if (!user || !(await verifyPassword(password, user.passwordHash))) {
+  // Always pay for one bcrypt comparison, even when the email is unknown.
+  // `!user || !(await verifyPassword(...))` short-circuits, so a missing account
+  // answered in a few milliseconds and a real one in ~50ms — a timing oracle
+  // that turns the login form into an account-enumeration endpoint. The decoy
+  // hash levels the cost; see src/lib/password.ts.
+  const passwordOk = await verifyPasswordOrDecoy(password, user?.passwordHash);
+
+  if (!user || !passwordOk) {
     return Response.json({ error: "Invalid email or password" }, { status: 401 });
   }
 
