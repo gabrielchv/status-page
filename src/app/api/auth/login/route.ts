@@ -4,11 +4,21 @@ import { db } from "@/db";
 import { users } from "@/db/schema";
 import { verifyPasswordOrDecoy } from "@/lib/password";
 import { createSession } from "@/lib/session";
+import { clientIp } from "@/lib/request-ip";
+import { clearFailures, peek, recordFailure } from "@/lib/rate-limit/store";
 
 const bodySchema = z.object({
   email: z.email(),
   password: z.string().min(1).max(200),
 });
+
+/** A refused attempt, with the wait the client should honour. */
+function locked(retryAfterSeconds: number): Response {
+  return Response.json(
+    { error: "Too many attempts. Try again later.", retryAfterSeconds },
+    { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
+  );
+}
 
 export async function POST(request: Request) {
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
@@ -19,6 +29,17 @@ export async function POST(request: Request) {
 
   const email = parsed.data.email.trim().toLowerCase();
   const password = parsed.data.password;
+  const ip = clientIp(request);
+
+  // Throttle before touching the users table: no password is checked, and no
+  // bcrypt is paid, while a lock is in force.
+  const emailThrottle = await peek("login:email", email);
+  const ipThrottle = await peek("login:ip", ip);
+  const active = emailThrottle.locked ? emailThrottle : ipThrottle.locked ? ipThrottle : null;
+
+  if (active) {
+    return locked(active.retryAfterSeconds);
+  }
 
   const rows = await db
     .select()
@@ -36,9 +57,24 @@ export async function POST(request: Request) {
   const passwordOk = await verifyPasswordOrDecoy(password, user?.passwordHash);
 
   if (!user || !passwordOk) {
-    return Response.json({ error: "Invalid email or password" }, { status: 401 });
+    // Both counters move: the account one stops targeted guessing, the address
+    // one stops one client from spraying a different email per attempt.
+    const emailAfter = await recordFailure("login:email", email);
+    const ipAfter = await recordFailure("login:ip", ip);
+    const lock = emailAfter.locked ? emailAfter : ipAfter.locked ? ipAfter : null;
+
+    if (lock) return locked(lock.retryAfterSeconds);
+
+    return Response.json(
+      {
+        error: "Invalid email or password",
+        attemptsLeft: Math.min(emailAfter.remaining, ipAfter.remaining),
+      },
+      { status: 401 },
+    );
   }
 
+  await clearFailures("login:email", email);
   await createSession(user.id);
 
   return Response.json({ id: user.id, email: user.email, name: user.name });

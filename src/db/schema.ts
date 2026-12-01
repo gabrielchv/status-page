@@ -39,6 +39,26 @@ export const sessions = pgTable(
   (t) => [uniqueIndex("sessions_token_hash_idx").on(t.tokenHash)],
 );
 
+/**
+ * Failed authentication counters.
+ *
+ * `key` is an HMAC of the subject, never the email or IP itself — see
+ * `src/lib/rate-limit/key.ts`. A row is only ever read or written on the failure
+ * path, so this table stays small even on a busy instance.
+ */
+export const authAttempts = pgTable(
+  "auth_attempts",
+  {
+    key: text("key").primaryKey(),
+    failures: integer("failures").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [index("auth_attempts_updated_idx").on(t.updatedAt)],
+);
+
 export const monitors = pgTable(
   "monitors",
   {

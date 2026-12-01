@@ -4,6 +4,8 @@ import { db } from "@/db";
 import { users } from "@/db/schema";
 import { hashPassword } from "@/lib/password";
 import { createSession } from "@/lib/session";
+import { clientIp } from "@/lib/request-ip";
+import { peek, recordFailure } from "@/lib/rate-limit/store";
 
 const bodySchema = z.object({
   name: z.string().trim().min(1).max(100),
@@ -24,6 +26,18 @@ export async function POST(request: Request) {
   const name = parsed.data.name.trim();
   const email = parsed.data.email.trim().toLowerCase();
   const password = parsed.data.password;
+  const ip = clientIp(request);
+
+  // Registration is the other half of account enumeration: a script walks a
+  // list of emails and reads the 409s. Counting the conflicts by address makes
+  // that walk expensive without touching a legitimate first sign-up.
+  const throttle = await peek("register:ip", ip);
+  if (throttle.locked) {
+    return Response.json(
+      { error: "Too many attempts. Try again later.", retryAfterSeconds: throttle.retryAfterSeconds },
+      { status: 429, headers: { "Retry-After": String(throttle.retryAfterSeconds) } },
+    );
+  }
 
   const existing = await db
     .select({ id: users.id })
@@ -32,6 +46,13 @@ export async function POST(request: Request) {
     .limit(1);
 
   if (existing[0]) {
+    const after = await recordFailure("register:ip", ip);
+    if (after.locked) {
+      return Response.json(
+        { error: "Too many attempts. Try again later.", retryAfterSeconds: after.retryAfterSeconds },
+        { status: 429, headers: { "Retry-After": String(after.retryAfterSeconds) } },
+      );
+    }
     return Response.json({ error: "Email already registered" }, { status: 409 });
   }
 
