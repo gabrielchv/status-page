@@ -28,6 +28,9 @@ export async function POST(request: Request) {
   }
 
   if (running) {
+    // Visible on /api/metrics: a cycle that keeps being skipped means the
+    // previous one is overrunning its interval, and checks are falling behind.
+    inc("status_runner_skipped_total");
     return Response.json({ skipped: true, reason: "already running" });
   }
 

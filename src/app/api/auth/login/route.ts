@@ -6,6 +6,7 @@ import { verifyPasswordOrDecoy } from "@/lib/password";
 import { createSession } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { clientIp } from "@/lib/request-ip";
+import { inc } from "@/lib/metrics";
 import { clearFailures, peek, recordFailure } from "@/lib/rate-limit/store";
 
 const bodySchema = z.object({
@@ -42,6 +43,7 @@ export async function POST(request: Request) {
   const active = emailThrottle.locked ? emailThrottle : ipThrottle.locked ? ipThrottle : null;
 
   if (active) {
+    inc("status_auth_locked_total", 1, { endpoint: "login", stage: "precheck" });
     return locked(active.retryAfterSeconds);
   }
 
@@ -67,7 +69,12 @@ export async function POST(request: Request) {
     const ipAfter = await recordFailure("login:ip", ip);
     const lock = emailAfter.locked ? emailAfter : ipAfter.locked ? ipAfter : null;
 
-    if (lock) return locked(lock.retryAfterSeconds);
+    inc("status_auth_failures_total", 1, { endpoint: "login" });
+
+    if (lock) {
+      inc("status_auth_locked_total", 1, { endpoint: "login", stage: "threshold" });
+      return locked(lock.retryAfterSeconds);
+    }
 
     return json(
       {

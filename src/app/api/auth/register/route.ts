@@ -6,6 +6,7 @@ import { hashPassword } from "@/lib/password";
 import { createSession } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { clientIp } from "@/lib/request-ip";
+import { inc } from "@/lib/metrics";
 import { peek, recordFailure } from "@/lib/rate-limit/store";
 
 const bodySchema = z.object({
@@ -37,6 +38,7 @@ export async function POST(request: Request) {
   // that walk expensive without touching a legitimate first sign-up.
   const throttle = await peek("register:ip", ip);
   if (throttle.locked) {
+    inc("status_auth_locked_total", 1, { endpoint: "register", stage: "precheck" });
     return json(
       { error: "Too many attempts. Try again later.", retryAfterSeconds: throttle.retryAfterSeconds },
       { status: 429, headers: { "Retry-After": String(throttle.retryAfterSeconds) } },
@@ -50,6 +52,7 @@ export async function POST(request: Request) {
     .limit(1);
 
   if (existing[0]) {
+    inc("status_auth_failures_total", 1, { endpoint: "register" });
     const after = await recordFailure("register:ip", ip);
     if (after.locked) {
       return json(
