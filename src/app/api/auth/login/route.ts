@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { users } from "@/db/schema";
 import { verifyPasswordOrDecoy } from "@/lib/password";
 import { createSession } from "@/lib/session";
+import { json, rejectUnsafeRequest } from "@/lib/http";
 import { clientIp } from "@/lib/request-ip";
 import { clearFailures, peek, recordFailure } from "@/lib/rate-limit/store";
 
@@ -14,17 +15,20 @@ const bodySchema = z.object({
 
 /** A refused attempt, with the wait the client should honour. */
 function locked(retryAfterSeconds: number): Response {
-  return Response.json(
+  return json(
     { error: "Too many attempts. Try again later.", retryAfterSeconds },
     { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
   );
 }
 
 export async function POST(request: Request) {
+  const refused = rejectUnsafeRequest(request);
+  if (refused) return refused;
+
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
 
   if (!parsed.success) {
-    return Response.json({ error: "Invalid input" }, { status: 400 });
+    return json({ error: "Invalid input" }, { status: 400 });
   }
 
   const email = parsed.data.email.trim().toLowerCase();
@@ -65,7 +69,7 @@ export async function POST(request: Request) {
 
     if (lock) return locked(lock.retryAfterSeconds);
 
-    return Response.json(
+    return json(
       {
         error: "Invalid email or password",
         attemptsLeft: Math.min(emailAfter.remaining, ipAfter.remaining),
@@ -77,5 +81,5 @@ export async function POST(request: Request) {
   await clearFailures("login:email", email);
   await createSession(user.id);
 
-  return Response.json({ id: user.id, email: user.email, name: user.name });
+  return json({ id: user.id, email: user.email, name: user.name }, { status: 200 });
 }

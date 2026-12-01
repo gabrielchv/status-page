@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { users } from "@/db/schema";
 import { hashPassword } from "@/lib/password";
 import { createSession } from "@/lib/session";
+import { json, rejectUnsafeRequest } from "@/lib/http";
 import { clientIp } from "@/lib/request-ip";
 import { peek, recordFailure } from "@/lib/rate-limit/store";
 
@@ -14,10 +15,13 @@ const bodySchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const refused = rejectUnsafeRequest(request);
+  if (refused) return refused;
+
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
 
   if (!parsed.success) {
-    return Response.json(
+    return json(
       { error: "Invalid input", details: parsed.error.flatten().fieldErrors },
       { status: 400 },
     );
@@ -33,7 +37,7 @@ export async function POST(request: Request) {
   // that walk expensive without touching a legitimate first sign-up.
   const throttle = await peek("register:ip", ip);
   if (throttle.locked) {
-    return Response.json(
+    return json(
       { error: "Too many attempts. Try again later.", retryAfterSeconds: throttle.retryAfterSeconds },
       { status: 429, headers: { "Retry-After": String(throttle.retryAfterSeconds) } },
     );
@@ -48,12 +52,12 @@ export async function POST(request: Request) {
   if (existing[0]) {
     const after = await recordFailure("register:ip", ip);
     if (after.locked) {
-      return Response.json(
+      return json(
         { error: "Too many attempts. Try again later.", retryAfterSeconds: after.retryAfterSeconds },
         { status: 429, headers: { "Retry-After": String(after.retryAfterSeconds) } },
       );
     }
-    return Response.json({ error: "Email already registered" }, { status: 409 });
+    return json({ error: "Email already registered" }, { status: 409 });
   }
 
   const passwordHash = await hashPassword(password);
@@ -65,5 +69,5 @@ export async function POST(request: Request) {
   const user = created[0];
   await createSession(user.id);
 
-  return Response.json({ id: user.id, email: user.email, name: user.name }, { status: 201 });
+  return json({ id: user.id, email: user.email, name: user.name }, { status: 201 });
 }

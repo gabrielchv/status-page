@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { monitors } from "@/db/schema";
 import { getCurrentUser } from "@/lib/session";
+import { json, rejectUnsafeRequest } from "@/lib/http";
 import { allowPrivateFromEnv, assertMonitoredUrl, UnsafeUrlError } from "@/lib/check/url-guard";
 
 const updateSchema = z.object({
@@ -18,8 +19,11 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const refused = rejectUnsafeRequest(request);
+  if (refused) return refused;
+
   const user = await getCurrentUser();
-  if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (!user) return json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
 
@@ -29,14 +33,14 @@ export async function PATCH(
     .where(eq(monitors.id, id))
     .limit(1);
 
-  if (!rows[0]) return Response.json({ error: "Not found" }, { status: 404 });
+  if (!rows[0]) return json({ error: "Not found" }, { status: 404 });
   if (rows[0].userId !== user.id) {
-    return Response.json({ error: "Forbidden" }, { status: 403 });
+    return json({ error: "Forbidden" }, { status: 403 });
   }
 
   const parsed = updateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return Response.json({ error: "Invalid input" }, { status: 400 });
+    return json({ error: "Invalid input" }, { status: 400 });
   }
 
   // A URL change is the same SSRF surface as creation, so it gets the same check.
@@ -45,7 +49,7 @@ export async function PATCH(
       assertMonitoredUrl(parsed.data.url, { allowPrivate: allowPrivateFromEnv() });
     } catch (error) {
       if (error instanceof UnsafeUrlError) {
-        return Response.json({ error: error.message, code: error.code }, { status: 400 });
+        return json({ error: error.message, code: error.code }, { status: 400 });
       }
       throw error;
     }
@@ -57,15 +61,19 @@ export async function PATCH(
     .where(eq(monitors.id, id))
     .returning();
 
-  return Response.json({ monitor: updated[0] });
+  return json({ monitor: updated[0] }, { status: 200 });
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  // A DELETE carries no body, so the origin check is the meaningful half.
+  const refused = rejectUnsafeRequest(request, { requireJson: false });
+  if (refused) return refused;
+
   const user = await getCurrentUser();
-  if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (!user) return json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
 
@@ -75,12 +83,12 @@ export async function DELETE(
     .where(eq(monitors.id, id))
     .limit(1);
 
-  if (!rows[0]) return Response.json({ error: "Not found" }, { status: 404 });
+  if (!rows[0]) return json({ error: "Not found" }, { status: 404 });
   if (rows[0].userId !== user.id) {
-    return Response.json({ error: "Forbidden" }, { status: 403 });
+    return json({ error: "Forbidden" }, { status: 403 });
   }
 
   await db.delete(monitors).where(and(eq(monitors.id, id), eq(monitors.userId, user.id)));
 
-  return Response.json({ ok: true });
+  return json({ ok: true }, { status: 200 });
 }

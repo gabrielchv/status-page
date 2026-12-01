@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { monitors } from "@/db/schema";
 import { getCurrentUser } from "@/lib/session";
+import { json, rejectUnsafeRequest } from "@/lib/http";
 import { slugify, ensureUniqueSlug } from "@/lib/slug";
 import { allowPrivateFromEnv, assertMonitoredUrl, UnsafeUrlError } from "@/lib/check/url-guard";
 
@@ -16,23 +17,29 @@ const createSchema = z.object({
 
 export async function GET() {
   const user = await getCurrentUser();
-  if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (!user) return json({ error: "Unauthorized" }, { status: 401 });
 
   const rows = await db
     .select()
     .from(monitors)
     .where(eq(monitors.userId, user.id));
 
-  return Response.json({ monitors: rows });
+  // One user's monitor list must never be served to the next request.
+  return json({ monitors: rows }, { status: 200 });
 }
 
 export async function POST(request: Request) {
+  const refused = rejectUnsafeRequest(request);
+  if (refused) return refused;
+
   const user = await getCurrentUser();
-  if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  // Every refusal after authentication also carries no-store: a cached 401 or
+  // 400 for this URL would be wrong for the next caller.
+  if (!user) return json({ error: "Unauthorized" }, { status: 401 });
 
   const parsed = createSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return Response.json(
+    return json(
       { error: "Invalid input", details: parsed.error.flatten().fieldErrors },
       { status: 400 },
     );
@@ -53,7 +60,7 @@ export async function POST(request: Request) {
     assertMonitoredUrl(parsed.data.url, { allowPrivate: allowPrivateFromEnv() });
   } catch (error) {
     if (error instanceof UnsafeUrlError) {
-      return Response.json({ error: error.message, code: error.code }, { status: 400 });
+      return json({ error: error.message, code: error.code }, { status: 400 });
     }
     throw error;
   }
@@ -71,5 +78,5 @@ export async function POST(request: Request) {
     })
     .returning();
 
-  return Response.json({ monitor: created[0] }, { status: 201 });
+  return json({ monitor: created[0] }, { status: 201 });
 }
