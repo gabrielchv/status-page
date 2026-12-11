@@ -3,6 +3,7 @@ import { getStatusBySlug } from "@/lib/status";
 import { formatDate, formatDuration } from "@/lib/format";
 import { StatusBadge } from "@/components/status-badge";
 import { StatusRefresher } from "@/components/status-refresher";
+import { publicStatus } from "@/lib/public-cause";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,9 @@ export default async function StatusPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const status = await getStatusBySlug(slug);
+  const found = await getStatusBySlug(slug);
+  // The public page shows a category, not the raw error text; see lib/public-cause.
+  const status = found === null ? null : publicStatus(found);
   if (!status) notFound();
 
   const uptime = status.uptime;

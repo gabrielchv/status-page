@@ -1,4 +1,5 @@
 import { getStatusBySlug } from "@/lib/status";
+import { publicStatus } from "@/lib/public-cause";
 
 export const dynamic = "force-dynamic";
 
@@ -11,5 +12,7 @@ export async function GET(
 
   if (!status) return Response.json({ error: "Not found" }, { status: 404 });
 
-  return Response.json(status);
+  // Unauthenticated: the raw check error names internal hosts and addresses.
+  // The owner still sees it on /monitors/<id>, which is behind a session.
+  return Response.json(publicStatus(status));
 }
