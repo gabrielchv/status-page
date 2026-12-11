@@ -1,4 +1,5 @@
 import { subscribe } from "@/lib/sse";
+import { acquireStreamSlot } from "@/lib/sse-admission";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -8,9 +9,22 @@ export async function GET(
   { params }: { params: Promise<{ slug: string }> },
 ) {
   const { slug } = await params;
+
+  // Long-lived, unauthenticated, and one Cloud Run request slot each; see
+  // lib/sse-admission.ts for why an admission limit is not optional here.
+  const slot = acquireStreamSlot();
+  if (!slot) {
+    return new Response("Too many open status streams; try again shortly.", {
+      status: 503,
+      headers: { "Retry-After": "30" },
+    });
+  }
+
   const encoder = new TextEncoder();
 
-  let cleanup: (() => void) | null = null;
+  // Defaults to releasing the slot alone, so a throw inside `start` before the
+  // full cleanup is installed cannot leak an admission slot permanently.
+  let cleanup: () => void = () => slot.release();
 
   const stream = new ReadableStream({
     start(controller) {
@@ -32,6 +46,7 @@ export async function GET(
       cleanup = () => {
         unsubscribe();
         clearInterval(heartbeat);
+        slot.release();
         try {
           controller.close();
         } catch {
@@ -39,10 +54,10 @@ export async function GET(
         }
       };
 
-      request.signal.addEventListener("abort", () => cleanup?.());
+      request.signal.addEventListener("abort", () => cleanup());
     },
     cancel() {
-      cleanup?.();
+      cleanup();
     },
   });
 
