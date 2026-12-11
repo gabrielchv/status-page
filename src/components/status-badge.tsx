@@ -1,15 +1,17 @@
-export type Status = "up" | "down" | "unknown";
+export type Status = "up" | "down" | "unknown" | "paused";
 
 const styles: Record<Status, string> = {
   up: "bg-emerald-50 text-emerald-700 border-emerald-300",
   down: "bg-red-50 text-red-700 border-red-300",
   unknown: "bg-zinc-100 text-zinc-500 border-zinc-300",
+  paused: "bg-amber-50 text-amber-700 border-amber-300",
 };
 
 const labels: Record<Status, string> = {
   up: "Operational",
   down: "Down",
   unknown: "No data",
+  paused: "Paused",
 };
 
 export function StatusBadge({ status }: { status: Status }) {

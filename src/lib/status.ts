@@ -3,6 +3,7 @@ import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { checks, incidents, monitors } from "@/db/schema";
 import { EMPTY_COUNTS, summaryFromCounts, type UptimeCounts } from "@/lib/uptime";
+import { monitorStatus, showsOpenIncident } from "@/lib/monitor-status";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -97,7 +98,8 @@ export async function getStatusBySlug(slug: string) {
 
   const uptime = summaryFromCounts(counts);
   const lastCheck = lastRows[0] ?? null;
-  const status = lastCheck === null ? "unknown" : lastCheck.success ? "up" : "down";
+
+  const status = monitorStatus({ active: monitor.active, lastCheck });
 
   return {
     name: monitor.name,
@@ -106,7 +108,11 @@ export async function getStatusBySlug(slug: string) {
     status,
     lastCheck,
     uptime,
-    openIncident: openIncident[0] ?? null,
+    // A paused monitor's incident was resolved when it was paused; suppressing
+    // it here covers a row paused before that fix existed.
+    openIncident: showsOpenIncident({ active: monitor.active, openIncident: openIncident[0] ?? null })
+      ? (openIncident[0] ?? null)
+      : null,
     recentIncidents,
   };
 }

@@ -27,7 +27,7 @@ export default async function StatusPage({
             <h1 className="text-2xl font-semibold text-zinc-900">{status.name}</h1>
             <p className="mt-1 text-sm text-zinc-500">{status.url}</p>
           </div>
-          <StatusBadge status={status.status as "up" | "down" | "unknown"} />
+          <StatusBadge status={status.status as "up" | "down" | "unknown" | "paused"} />
         </div>
 
         {status.openIncident && (

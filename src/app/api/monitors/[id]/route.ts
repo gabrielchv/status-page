@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { monitors } from "@/db/schema";
+import { incidents, monitors } from "@/db/schema";
 import { getCurrentUser } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { allowPrivateFromEnv, assertMonitoredUrl, UnsafeUrlError } from "@/lib/check/url-guard";
@@ -23,14 +23,21 @@ function ownershipFailure(error: unknown): Response | null {
   return null;
 }
 
-const updateSchema = z.object({
-  name: z.string().trim().min(1).max(100).optional(),
-  url: z.string().url().optional(),
-  expectedStatus: z.number().int().min(100).max(599).optional(),
-  timeoutMs: z.number().int().min(1000).max(120000).optional(),
-  intervalSec: z.number().int().min(30).max(3600).optional(),
-  active: z.boolean().optional(),
-});
+const updateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).optional(),
+    url: z.string().url().optional(),
+    expectedStatus: z.number().int().min(100).max(599).optional(),
+    timeoutMs: z.number().int().min(1000).max(120000).optional(),
+    intervalSec: z.number().int().min(30).max(3600).optional(),
+    active: z.boolean().optional(),
+  })
+  // Every field is optional, so `{}` parses. It then builds an update with no
+  // columns and Drizzle throws `No values to set` — a 500 for what is plainly a
+  // bad request. Asking for a change without naming one is a 400.
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "at least one field must be provided",
+  });
 
 export async function PATCH(
   request: Request,
@@ -69,13 +76,30 @@ export async function PATCH(
     }
   }
 
-  const updated = await db
-    .update(monitors)
-    .set({ ...parsed.data, name: parsed.data.name?.trim() })
-    .where(eq(monitors.id, id))
-    .returning();
+  const updated = await db.transaction(async (tx) => {
+    const [monitor] = await tx
+      .update(monitors)
+      .set({ ...parsed.data, name: parsed.data.name?.trim() })
+      .where(eq(monitors.id, id))
+      .returning();
 
-  return json({ monitor: updated[0] }, { status: 200 });
+    // Pausing stops the checks, and the only code that ever resolved an incident
+    // was the down->up branch of a check. With no more checks there is no more
+    // down->up, so an incident that was open when the owner paused stayed open
+    // forever: the public page showed "Service disruption ... Ongoing" and kept
+    // counting up, days after anyone was watching. Closing it here, in the same
+    // transaction as the pause, is the only place that can.
+    if (parsed.data.active === false) {
+      await tx
+        .update(incidents)
+        .set({ resolvedAt: new Date() })
+        .where(and(eq(incidents.monitorId, id), isNull(incidents.resolvedAt)));
+    }
+
+    return monitor;
+  });
+
+  return json({ monitor: updated }, { status: 200 });
 }
 
 export async function DELETE(
