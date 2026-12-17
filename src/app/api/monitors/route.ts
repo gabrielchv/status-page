@@ -13,7 +13,7 @@ const createSchema = z.object({
   url: z.string().url(),
   expectedStatus: z.number().int().min(100).max(599).optional(),
   timeoutMs: z.number().int().min(1000).max(120000).optional(),
-  intervalSec: z.number().int().min(30).max(3600).optional(),
+  intervalSec: z.number().int().min(60).max(3600).optional(),
 });
 
 export async function GET() {

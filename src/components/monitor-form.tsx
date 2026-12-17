@@ -108,7 +108,7 @@ export function MonitorForm({ monitor }: { monitor?: MonitorInput }) {
             id="intervalSec"
             name="intervalSec"
             type="number"
-            min={30}
+            min={60}
             max={3600}
             defaultValue={monitor?.intervalSec ?? 60}
             className={input}

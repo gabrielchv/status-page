@@ -29,7 +29,7 @@ const updateSchema = z
     url: z.string().url().optional(),
     expectedStatus: z.number().int().min(100).max(599).optional(),
     timeoutMs: z.number().int().min(1000).max(120000).optional(),
-    intervalSec: z.number().int().min(30).max(3600).optional(),
+    intervalSec: z.number().int().min(60).max(3600).optional(),
     active: z.boolean().optional(),
   })
   // Every field is optional, so `{}` parses. It then builds an update with no
