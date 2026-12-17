@@ -1,13 +1,12 @@
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { monitors } from "@/db/schema";
+import { monitors, users } from "@/db/schema";
 import { getCurrentUser } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { slugify, ensureUniqueSlug } from "@/lib/slug";
 import { allowPrivateFromEnv, assertMonitoredUrl, UnsafeUrlError } from "@/lib/check/url-guard";
 import { canCreateMonitor } from "@/lib/monitors/limits";
-import { countMonitors } from "@/lib/monitors/ownership";
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(100),
@@ -47,28 +46,6 @@ export async function POST(request: Request) {
     );
   }
 
-  // Every monitor is a URL this server will dial on a schedule, so the count is
-  // a resource limit. Checked here rather than in the UI because the API is the
-  // boundary that matters.
-  const decision = canCreateMonitor(await countMonitors(user.id));
-  if (!decision.allowed) {
-    return json(
-      {
-        error: `Monitor limit reached (${decision.limit}). Delete one before adding another.`,
-        limit: decision.limit,
-      },
-      { status: 409 },
-    );
-  }
-
-  const existingSlugs = await db
-    .select({ slug: monitors.slug })
-    .from(monitors);
-  const slug = ensureUniqueSlug(
-    slugify(parsed.data.name),
-    new Set(existingSlugs.map((m) => m.slug)),
-  );
-
   // Refuse an undeliverable target at write time with a 400 the user can act on.
   // The check runner validates again at connect time, because a hostname can
   // resolve differently later.
@@ -81,18 +58,69 @@ export async function POST(request: Request) {
     throw error;
   }
 
-  const created = await db
-    .insert(monitors)
-    .values({
-      userId: user.id,
-      name: parsed.data.name.trim(),
-      url: parsed.data.url,
-      slug,
-      expectedStatus: parsed.data.expectedStatus ?? 200,
-      timeoutMs: parsed.data.timeoutMs ?? 10000,
-      intervalSec: parsed.data.intervalSec ?? 60,
-    })
-    .returning();
+  // Count, slug and insert in one transaction with the user row locked.
+  //
+  // Every monitor is a URL this server will dial on a schedule, so the count is a
+  // resource limit — but `countMonitors` followed by a separate insert is a
+  // check-then-act race: parallel POSTs all read the same count and all pass.
+  // Locking the user row serialises one account's creations. It cannot serialise
+  // two accounts racing for the same slug, so a unique-index collision is
+  // retried with the next free suffix instead of surfacing as a 500.
+  const result = await db.transaction(async (tx) => {
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for("update");
 
-  return json({ monitor: created[0] }, { status: 201 });
+    const [{ count }] = await tx
+      .select({ count: sql<number>`count(*)` })
+      .from(monitors)
+      .where(eq(monitors.userId, user.id));
+
+    const decision = canCreateMonitor(Number(count));
+    if (!decision.allowed) {
+      return { kind: "limit" as const, decision };
+    }
+
+    const existingSlugs = await tx.select({ slug: monitors.slug }).from(monitors);
+    const taken = new Set(existingSlugs.map((m) => m.slug));
+
+    // Insert with the first free slug; if another account took it in the gap
+    // between the read and the insert, the unique index rejects it and we retry
+    // with the next suffix.
+    for (let attempt = 0; attempt <= taken.size + 1; attempt += 1) {
+      const slug = ensureUniqueSlug(slugify(parsed.data.name), taken);
+      try {
+        const [created] = await tx
+          .insert(monitors)
+          .values({
+            userId: user.id,
+            name: parsed.data.name.trim(),
+            url: parsed.data.url,
+            slug,
+            expectedStatus: parsed.data.expectedStatus ?? 200,
+            timeoutMs: parsed.data.timeoutMs ?? 10000,
+            intervalSec: parsed.data.intervalSec ?? 60,
+          })
+          .returning();
+        return { kind: "created" as const, monitor: created };
+      } catch (error) {
+        const code = (error as { code?: string; cause?: { code?: string } }).code ??
+          (error as { cause?: { code?: string } }).cause?.code;
+        if (code !== "23505") throw error;
+        taken.add(slug);
+      }
+    }
+
+    throw new Error("could not allocate a unique slug");
+  });
+
+  if (result.kind === "limit") {
+    return json(
+      {
+        error: `Monitor limit reached (${result.decision.limit}). Delete one before adding another.`,
+        limit: result.decision.limit,
+      },
+      { status: 409 },
+    );
+  }
+
+  return json({ monitor: result.monitor }, { status: 201 });
 }
