@@ -7,6 +7,7 @@ import { getCurrentUser } from "@/lib/session";
 import { latestCheckByMonitor } from "@/lib/latest-checks";
 import { StatusBadge } from "@/components/status-badge";
 import { MonitorForm } from "@/components/monitor-form";
+import { monitorStatus } from "@/lib/monitor-status";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +38,9 @@ export default async function MonitorsPage() {
         <ul className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 bg-white">
           {userMonitors.map((m) => {
             const last = latestByMonitor.get(m.id);
-            const status = last ? (last.success ? "up" : "down") : "unknown";
+            // `monitorStatus` is the same rule the public page uses; the dashboard
+            // showed a deliberately paused monitor as up or down.
+            const status = monitorStatus({ active: m.active, lastCheck: last ?? null });
             return (
               <li key={m.id} className="flex items-center justify-between px-4 py-3">
                 <div className="flex items-center gap-3">
