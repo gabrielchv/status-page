@@ -1,8 +1,8 @@
 import "server-only";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { checks, incidents, monitors } from "@/db/schema";
-import { nextTransition } from "./transition";
+import { incidentTransition } from "./transition";
 import { publish } from "@/lib/sse";
 import { inc } from "@/lib/metrics";
 import { logger } from "@/lib/logger";
@@ -15,6 +15,7 @@ import type { CheckResult } from "./runner";
 export async function recordCheck(
   monitor: { id: string; slug: string; url: string },
   result: CheckResult,
+  options: { startedAt?: Date } = {},
 ): Promise<void> {
   // The check row, the monitor's `lastCheckedAt` and the incident it opens or
   // closes are one unit of work, so they are one transaction.
@@ -40,7 +41,7 @@ export async function recordCheck(
     // monitor, so they cannot both read the same previous check and both decide
     // to open an incident.
     const [locked] = await tx
-      .select({ id: monitors.id })
+      .select({ id: monitors.id, active: monitors.active })
       .from(monitors)
       .where(eq(monitors.id, monitor.id))
       .for("update");
@@ -50,14 +51,23 @@ export async function recordCheck(
       return null;
     }
 
-    const prev = await tx
-      .select({ success: checks.success })
-      .from(checks)
-      .where(eq(checks.monitorId, monitor.id))
-      .orderBy(desc(checks.checkedAt))
+    // Paused while this check was in flight. The owner switching the monitor off
+    // resolved any open incident, and this result describes a check that began
+    // before the pause — recording it would reopen an "Ongoing" incident on a
+    // paused monitor (hidden while paused, then resurfacing as stale on resume).
+    if (!locked.active) {
+      return null;
+    }
+
+    // Whether an incident is open, not the previous check's success: pausing
+    // resolves an incident without a check, so the two can disagree.
+    const open = await tx
+      .select({ id: incidents.id })
+      .from(incidents)
+      .where(and(eq(incidents.monitorId, monitor.id), isNull(incidents.resolvedAt)))
       .limit(1);
 
-    const decided = nextTransition(prev[0]?.success ?? null, result.success);
+    const decided = incidentTransition(open.length > 0, result.success);
 
     await tx.insert(checks).values({
       monitorId: monitor.id,
@@ -67,9 +77,13 @@ export async function recordCheck(
       error: result.error,
     });
 
+    // Stamped at the *start* of the check, not the end. `selectDue` compares
+    // `now - lastCheckedAt >= intervalSec`, and the scheduler ticks once a
+    // minute, so a completion-time stamp puts the 60s monitor's next due time
+    // just past the following tick: it is skipped there and runs every 120s.
     await tx
       .update(monitors)
-      .set({ lastCheckedAt: new Date() })
+      .set({ lastCheckedAt: options.startedAt ?? new Date() })
       .where(eq(monitors.id, monitor.id));
 
     if (decided === "down") {
@@ -90,7 +104,10 @@ export async function recordCheck(
   // The monitor was deleted while its check was in flight: the transaction wrote
   // nothing, so there is nothing to count, log or broadcast.
   if (transition === null) {
-    logger.info({ monitorId: monitor.id }, "check dropped: monitor no longer exists");
+    logger.info(
+      { monitorId: monitor.id },
+      "check dropped: monitor was deleted or paused while it was in flight",
+    );
     return;
   }
 

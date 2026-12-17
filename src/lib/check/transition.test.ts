@@ -1,28 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { nextTransition } from "./transition";
+import { incidentTransition } from "./transition";
 
-describe("nextTransition", () => {
-  it("no-op on the first healthy check", () => {
-    expect(nextTransition(null, true)).toBe("none");
+describe("incidentTransition", () => {
+  it("no-op on a healthy check with nothing open", () => {
+    expect(incidentTransition(false, true)).toBe("none");
   });
 
-  it("opens an incident on the first failing check", () => {
-    expect(nextTransition(null, false)).toBe("down");
+  it("opens an incident on a failing check with nothing open", () => {
+    expect(incidentTransition(false, false)).toBe("down");
   });
 
-  it("no-op while staying up", () => {
-    expect(nextTransition(true, true)).toBe("none");
+  it("no-op while the incident stays open and the check still fails", () => {
+    expect(incidentTransition(true, false)).toBe("none");
   });
 
-  it("opens an incident when going down", () => {
-    expect(nextTransition(true, false)).toBe("down");
+  it("recovers when the check passes and an incident is open", () => {
+    expect(incidentTransition(true, true)).toBe("recovered");
   });
 
-  it("no-op while staying down", () => {
-    expect(nextTransition(false, false)).toBe("none");
+  it("re-opens an incident after a pause resolved it (resume while still down)", () => {
+    // Pausing resolves the incident, so on resume the monitor is failing with
+    // nothing open. Deriving the transition from the previous check instead
+    // computed `false -> false = none` and never opened a new incident.
+    expect(incidentTransition(false, false)).toBe("down");
   });
 
-  it("recovers when coming back up", () => {
-    expect(nextTransition(false, true)).toBe("recovered");
+  it("does not report a recovery for an incident that does not exist", () => {
+    // The mirror image: after the missed incident above, a later success must
+    // not emit a `recovered` for nothing.
+    expect(incidentTransition(false, true)).toBe("none");
   });
 });
