@@ -7,7 +7,7 @@ import { createSession } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { clientIp } from "@/lib/request-ip";
 import { inc } from "@/lib/metrics";
-import { clearFailures, peek, recordFailure } from "@/lib/rate-limit/store";
+import { clearFailures, consumeAttempt, peek, recordFailure } from "@/lib/rate-limit/store";
 
 const bodySchema = z.object({
   email: z.email(),
@@ -36,9 +36,16 @@ export async function POST(request: Request) {
   const password = parsed.data.password;
   const ip = clientIp(request);
 
-  // Throttle before touching the users table: no password is checked, and no
-  // bcrypt is paid, while a lock is in force.
-  const emailThrottle = await peek("login:email", email);
+  // Reserve the attempt before touching the users table: an atomic increment
+  // (not a separate peek) so a parallel burst cannot all pass the precheck
+  // before any failure is recorded. No password is checked, and no bcrypt is
+  // paid, while a lock is in force.
+  // The per-email counter reserves the attempt atomically, so parallel guesses
+  // cannot all slip past it. The per-IP counter still counts only *failures*:
+  // counting every attempt would lock an address after a handful of successful
+  // sign-ins, and clearing on success would let an attacker reset it by logging
+  // into their own account.
+  const emailThrottle = await consumeAttempt("login:email", email);
   const ipThrottle = await peek("login:ip", ip);
   const active = emailThrottle.locked ? emailThrottle : ipThrottle.locked ? ipThrottle : null;
 
@@ -63,23 +70,21 @@ export async function POST(request: Request) {
   const passwordOk = await verifyPasswordOrDecoy(password, user?.passwordHash);
 
   if (!user || !passwordOk) {
-    // Both counters move: the account one stops targeted guessing, the address
-    // one stops one client from spraying a different email per attempt.
-    const emailAfter = await recordFailure("login:email", email);
+    // The per-email attempt is already counted by `consumeAttempt`; the per-IP
+    // counter records the failure here and may lock the address.
     const ipAfter = await recordFailure("login:ip", ip);
-    const lock = emailAfter.locked ? emailAfter : ipAfter.locked ? ipAfter : null;
 
     inc("status_auth_failures_total", 1, { endpoint: "login" });
 
-    if (lock) {
+    if (ipAfter.locked) {
       inc("status_auth_locked_total", 1, { endpoint: "login", stage: "threshold" });
-      return locked(lock.retryAfterSeconds);
+      return locked(ipAfter.retryAfterSeconds);
     }
 
     return json(
       {
         error: "Invalid email or password",
-        attemptsLeft: Math.min(emailAfter.remaining, ipAfter.remaining),
+        attemptsLeft: Math.min(emailThrottle.remaining, ipAfter.remaining),
       },
       { status: 401 },
     );

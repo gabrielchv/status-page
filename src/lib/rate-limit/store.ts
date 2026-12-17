@@ -158,6 +158,61 @@ export async function recordSignup(
   };
 }
 
+/**
+ * Reserves one attempt against a subject, before the password is checked.
+ *
+ * `peek` followed by `recordFailure` is a check-then-act race: a burst of
+ * parallel guesses all pass the precheck before any of them records a failure,
+ * so the threshold does not bound concurrent attempts. This increments
+ * atomically first and refuses once the allowance is spent, so the Nth parallel
+ * request sees the Nth count.
+ *
+ * Because it counts *attempts* rather than failures, a successful login clears
+ * the counter (as before). `MAX_FAILURES` attempts are allowed; the next one is
+ * locked for the escalating duration.
+ */
+export async function consumeAttempt(
+  scope: ThrottleScope,
+  subject: string,
+  now = Date.now(),
+): Promise<ThrottleOutcome> {
+  const key = throttleKey(scope, subject);
+  const stamp = new Date(now);
+
+  const [incremented] = await db
+    .insert(authAttempts)
+    .values({ key, failures: 1, lockedUntil: null, updatedAt: stamp })
+    .onConflictDoUpdate({
+      target: authAttempts.key,
+      set: { failures: sql`${authAttempts.failures} + 1`, updatedAt: stamp },
+    })
+    .returning({ failures: authAttempts.failures, lockedUntil: authAttempts.lockedUntil });
+
+  const failures = incremented?.failures ?? 1;
+  const lockedUntil = incremented?.lockedUntil ? incremented.lockedUntil.getTime() : 0;
+
+  if (lockedUntil > now) {
+    return {
+      locked: true,
+      retryAfterSeconds: Math.ceil((lockedUntil - now) / 1000),
+      remaining: 0,
+    };
+  }
+
+  // Attempts 1..MAX_FAILURES are checked; the one after that is refused and
+  // locked. `failures - 1` keeps the first lock at the 30s step.
+  if (failures > MAX_FAILURES) {
+    const lockMs = lockDurationFor(failures - 1);
+    await db
+      .update(authAttempts)
+      .set({ lockedUntil: new Date(now + lockMs) })
+      .where(eq(authAttempts.key, key));
+    return { locked: true, retryAfterSeconds: Math.ceil(lockMs / 1000), remaining: 0 };
+  }
+
+  return { locked: false, retryAfterSeconds: 0, remaining: MAX_FAILURES - failures };
+}
+
 /** Clears the counter — called after a successful login. */
 export async function clearFailures(
   scope: ThrottleScope,
