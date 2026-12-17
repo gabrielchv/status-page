@@ -7,7 +7,7 @@ import { createSession } from "@/lib/session";
 import { json, rejectUnsafeRequest } from "@/lib/http";
 import { clientIp } from "@/lib/request-ip";
 import { inc } from "@/lib/metrics";
-import { peek, recordFailure } from "@/lib/rate-limit/store";
+import { peek, recordFailure, recordSignup } from "@/lib/rate-limit/store";
 
 const bodySchema = z.object({
   name: z.string().trim().min(1).max(100),
@@ -36,6 +36,17 @@ export async function POST(request: Request) {
   // Registration is the other half of account enumeration: a script walks a
   // list of emails and reads the 409s. Counting the conflicts by address makes
   // that walk expensive without touching a legitimate first sign-up.
+  // Both throttles are checked before anything is created: one counts conflicts
+  // (enumeration), the other counts successful sign-ups (unbounded accounts).
+  const signupLock = await peek("signup:ip", ip);
+  if (signupLock.locked) {
+    inc("status_auth_locked_total", 1, { endpoint: "register", stage: "signup-precheck" });
+    return json(
+      { error: "Too many accounts created from this address. Try again later.", retryAfterSeconds: signupLock.retryAfterSeconds },
+      { status: 429, headers: { "Retry-After": String(signupLock.retryAfterSeconds) } },
+    );
+  }
+
   const throttle = await peek("register:ip", ip);
   if (throttle.locked) {
     inc("status_auth_locked_total", 1, { endpoint: "register", stage: "precheck" });
@@ -70,6 +81,12 @@ export async function POST(request: Request) {
     .returning({ id: users.id, email: users.email, name: users.name });
 
   const user = created[0];
+
+  // Count the sign-up. Registration is free and each account brings its own
+  // monitor allowance, so uncounted creation is unbounded load on the
+  // single-instance check runner. The counter is incremented here, after the
+  // account exists; the precheck above is what stops the next one.
+  await recordSignup(ip);
   await createSession(user.id);
 
   return json({ id: user.id, email: user.email, name: user.name }, { status: 201 });

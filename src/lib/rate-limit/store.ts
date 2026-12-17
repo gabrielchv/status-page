@@ -13,7 +13,20 @@ import {
   type LockDecision,
 } from "./policy";
 
-export type ThrottleScope = "login:email" | "login:ip" | "register:ip";
+export type ThrottleScope = "login:email" | "login:ip" | "register:ip" | "signup:ip";
+
+/**
+ * Successful sign-ups allowed from one address before it is throttled, and for
+ * how long.
+ *
+ * `register:ip` counted only *conflicts*, so a script creating accounts with
+ * fresh addresses was never counted at all: unlimited accounts, each allowed
+ * fifty monitors, all checked by a single-instance runner. This is a rate limit
+ * on the success path, separate from the failure lockout, with a window long
+ * enough that a shared office address is not punished for a few colleagues.
+ */
+const SIGNUP_LIMIT = 10;
+const SIGNUP_LOCK_MS = 60 * 60 * 1000;
 
 export type ThrottleOutcome = LockDecision & {
   /** Failures left before the next lock, for the caller's `attemptsLeft` field. */
@@ -102,6 +115,45 @@ export async function recordFailure(
   return {
     locked: true,
     retryAfterSeconds: Math.ceil(lockMs / 1000),
+    remaining: 0,
+  };
+}
+
+/**
+ * Counts one successful sign-up from an address, and throttles past the limit.
+ *
+ * Shares the `auth_attempts` table with the failure counters but uses its own
+ * scope, so a burst of failed logins and a burst of new accounts do not consume
+ * each other's budget.
+ */
+export async function recordSignup(
+  subject: string,
+  now = Date.now(),
+): Promise<ThrottleOutcome> {
+  const key = throttleKey("signup:ip", subject);
+  const stamp = new Date(now);
+
+  const [incremented] = await db
+    .insert(authAttempts)
+    .values({ key, failures: 1, lockedUntil: null, updatedAt: stamp })
+    .onConflictDoUpdate({
+      target: authAttempts.key,
+      set: { failures: sql`${authAttempts.failures} + 1`, updatedAt: stamp },
+    })
+    .returning({ failures: authAttempts.failures });
+
+  const failures = incremented?.failures ?? 1;
+
+  if (failures <= SIGNUP_LIMIT) {
+    return { locked: false, retryAfterSeconds: 0, remaining: SIGNUP_LIMIT - failures };
+  }
+
+  const lockedUntil = new Date(now + SIGNUP_LOCK_MS);
+  await db.update(authAttempts).set({ lockedUntil }).where(eq(authAttempts.key, key));
+
+  return {
+    locked: true,
+    retryAfterSeconds: Math.ceil(SIGNUP_LOCK_MS / 1000),
     remaining: 0,
   };
 }
