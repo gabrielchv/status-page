@@ -1,5 +1,6 @@
 import { subscribe } from "@/lib/sse";
 import { acquireStreamSlot } from "@/lib/sse-admission";
+import { clientIp } from "@/lib/request-ip";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -12,7 +13,7 @@ export async function GET(
 
   // Long-lived, unauthenticated, and one Cloud Run request slot each; see
   // lib/sse-admission.ts for why an admission limit is not optional here.
-  const slot = acquireStreamSlot();
+  const slot = acquireStreamSlot(undefined, clientIp(request));
   if (!slot) {
     return new Response("Too many open status streams; try again shortly.", {
       status: 503,

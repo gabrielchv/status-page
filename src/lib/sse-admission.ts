@@ -25,7 +25,18 @@
  */
 export const MAX_STREAMS = Number(process.env.MAX_STATUS_STREAMS ?? 50);
 
+/**
+ * Streams one client (address) may hold at once.
+ *
+ * The cap above is global and the endpoint is unauthenticated, so a single
+ * caller opening all 50 streams would refuse every other viewer. A browser tab
+ * holds one or two streams (reconnect overlap); six leaves room for that while
+ * making one address unable to take the whole budget.
+ */
+export const MAX_STREAMS_PER_CLIENT = Number(process.env.MAX_STATUS_STREAMS_PER_CLIENT ?? 6);
+
 let open = 0;
+const openByClient = new Map<string, number>();
 
 export interface StreamSlot {
   release: () => void;
@@ -37,9 +48,18 @@ export interface StreamSlot {
  * `release` is idempotent, because both the abort signal and the stream's
  * `cancel()` call it and either may fire first.
  */
-export function acquireStreamSlot(limit = MAX_STREAMS): StreamSlot | null {
+export function acquireStreamSlot(
+  limit = MAX_STREAMS,
+  client?: string,
+  perClientLimit = MAX_STREAMS_PER_CLIENT,
+): StreamSlot | null {
   if (open >= limit) return null;
+
+  const held = client ? (openByClient.get(client) ?? 0) : 0;
+  if (client && held >= perClientLimit) return null;
+
   open += 1;
+  if (client) openByClient.set(client, held + 1);
 
   let released = false;
   return {
@@ -47,6 +67,11 @@ export function acquireStreamSlot(limit = MAX_STREAMS): StreamSlot | null {
       if (released) return;
       released = true;
       open -= 1;
+      if (client) {
+        const left = (openByClient.get(client) ?? 1) - 1;
+        if (left > 0) openByClient.set(client, left);
+        else openByClient.delete(client);
+      }
     },
   };
 }

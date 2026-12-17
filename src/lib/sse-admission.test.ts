@@ -64,3 +64,31 @@ describe("acquireStreamSlot", () => {
     expect(MAX_STREAMS).toBeLessThan(80);
   });
 });
+
+describe("per-client cap", () => {
+  it("stops one address taking the whole budget", () => {
+    const client = "203.0.113.9";
+    const slots = [];
+    for (let i = 0; i < 3; i += 1) slots.push(acquireStreamSlot(50, client, 3));
+    expect(slots.every(Boolean)).toBe(true);
+
+    // Fourth from the same address is refused even though the global cap is far away.
+    expect(acquireStreamSlot(50, client, 3)).toBeNull();
+    // A different address is unaffected.
+    const other = acquireStreamSlot(50, "203.0.113.10", 3);
+    expect(other).not.toBeNull();
+
+    for (const s of slots) s?.release();
+    other?.release();
+  });
+
+  it("releases the per-client count on release", () => {
+    const client = "203.0.113.11";
+    const a = acquireStreamSlot(50, client, 1);
+    expect(acquireStreamSlot(50, client, 1)).toBeNull();
+    a?.release();
+    const b = acquireStreamSlot(50, client, 1);
+    expect(b).not.toBeNull();
+    b?.release();
+  });
+});
