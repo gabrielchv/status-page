@@ -1,4 +1,5 @@
 import { subscribe } from "@/lib/sse";
+import { monitorExists } from "@/lib/status";
 import { acquireStreamSlot } from "@/lib/sse-admission";
 import { clientIp } from "@/lib/request-ip";
 
@@ -13,6 +14,12 @@ export async function GET(
 
   // Long-lived, unauthenticated, and one Cloud Run request slot each; see
   // lib/sse-admission.ts for why an admission limit is not optional here.
+  // A stream for a slug that names no monitor would never receive anything and
+  // holds a slot for nothing. 404 before taking one.
+  if (!(await monitorExists(slug))) {
+    return new Response("Not found", { status: 404 });
+  }
+
   const slot = acquireStreamSlot(undefined, clientIp(request));
   if (!slot) {
     return new Response("Too many open status streams; try again shortly.", {

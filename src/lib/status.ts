@@ -59,6 +59,16 @@ async function uptimeCounts(monitorId: string): Promise<UptimeCounts> {
   };
 }
 
+/** Whether a slug names a monitor. */
+export async function monitorExists(slug: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: monitors.id })
+    .from(monitors)
+    .where(eq(monitors.slug, slug))
+    .limit(1);
+  return rows.length > 0;
+}
+
 export async function getStatusBySlug(slug: string) {
   const m = await db
     .select()
