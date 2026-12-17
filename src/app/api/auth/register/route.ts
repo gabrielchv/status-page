@@ -75,12 +75,33 @@ export async function POST(request: Request) {
   }
 
   const passwordHash = await hashPassword(password);
-  const created = await db
-    .insert(users)
-    .values({ name, email, passwordHash })
-    .returning({ id: users.id, email: users.email, name: users.name });
 
-  const user = created[0];
+  // The existence check above is a race with itself: two concurrent signups for
+  // the same address both pass it and the second insert hits the unique index,
+  // surfacing as a 500. Catch the constraint violation and answer 409 — through
+  // the same throttle accounting as a sequential duplicate.
+  let user: { id: string; email: string; name: string };
+  try {
+    const created = await db
+      .insert(users)
+      .values({ name, email, passwordHash })
+      .returning({ id: users.id, email: users.email, name: users.name });
+    user = created[0]!;
+  } catch (error) {
+    const code = (error as { code?: string; cause?: { code?: string } }).code ??
+      (error as { cause?: { code?: string } }).cause?.code;
+    if (code !== "23505") throw error;
+
+    inc("status_auth_failures_total", 1, { endpoint: "register" });
+    const after = await recordFailure("register:ip", ip);
+    if (after.locked) {
+      return json(
+        { error: "Too many attempts. Try again later.", retryAfterSeconds: after.retryAfterSeconds },
+        { status: 429, headers: { "Retry-After": String(after.retryAfterSeconds) } },
+      );
+    }
+    return json({ error: "Email already registered" }, { status: 409 });
+  }
 
   // Count the sign-up. Registration is free and each account brings its own
   // monitor allowance, so uncounted creation is unbounded load on the
