@@ -48,6 +48,11 @@ export const DEFAULT_CONCURRENCY = 8;
  * Results come back in input order; a rejection fails the whole run, because the
  * caller records each result as it resolves and a silent skip would leave a
  * monitor looking healthy for a cycle it was never checked.
+ *
+ * The rejection is raised only after *every* worker has settled. `Promise.all`
+ * rejects on the first failure while the other workers are still running, and
+ * the caller's `finally` then cleared its single-flight flag — so the next
+ * invocation could start a second cycle overlapping the first one's leftovers.
  */
 export async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -67,6 +72,8 @@ export async function mapWithConcurrency<T, R>(
     }
   });
 
-  await Promise.all(runners);
+  const settled = await Promise.allSettled(runners);
+  const failed = settled.find((outcome) => outcome.status === "rejected");
+  if (failed && failed.status === "rejected") throw failed.reason;
   return results;
 }

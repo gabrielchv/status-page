@@ -48,11 +48,12 @@ export async function POST(request: Request) {
     // good. Results are recorded as they resolve, so a slow target does not
     // hold up the rest of the cycle.
     await mapWithConcurrency(due, DEFAULT_CONCURRENCY, async (monitor) => {
+      const startedAt = new Date();
       const result = await runCheck(monitor.url, {
         timeoutMs: monitor.timeoutMs,
         expectedStatus: monitor.expectedStatus,
       });
-      await recordCheck(monitor, result);
+      await recordCheck(monitor, result, { startedAt });
       checked += 1;
       if (!result.success) failures += 1;
     });

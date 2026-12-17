@@ -78,3 +78,28 @@ describe("mapWithConcurrency", () => {
     ).rejects.toThrow("boom");
   });
 });
+
+describe("mapWithConcurrency", () => {
+  it("waits for every worker to settle before rejecting", async () => {
+    // `Promise.all` rejected on the first failure while other workers were still
+    // running, and the caller's `finally` cleared its single-flight flag — so the
+    // next cycle could start while this one's leftovers were in flight.
+    let slowFinished = false;
+
+    await expect(
+      mapWithConcurrency([1, 2, 3], 3, async (item) => {
+        if (item === 1) throw new Error("boom");
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        slowFinished = true;
+        return item;
+      }),
+    ).rejects.toThrow("boom");
+
+    expect(slowFinished).toBe(true);
+  });
+
+  it("keeps results in input order", async () => {
+    const results = await mapWithConcurrency([3, 1, 2], 2, async (n) => n * 10);
+    expect(results).toEqual([30, 10, 20]);
+  });
+});
